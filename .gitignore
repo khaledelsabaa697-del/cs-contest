@@ -1,0 +1,5 @@
+node_modules/
+contest.db
+*.db-wal
+*.db-shm
+runs/

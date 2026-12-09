@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CS Contest</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">⌁</span>
+          <div class="brand-text">
+            <div class="brand-title">CS CONTEST</div>
+            <div class="brand-sub">Live arena • g++ judge • Socket.io</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <div class="pill" id="connPill">Connecting…</div>
+          <button class="btn btn-ghost" id="btnOpenAdmin" type="button">Admin</button>
+        </div>
+      </header>
+
+      <section class="contestant-bar" aria-label="Contestant registration">
+        <div class="contestant-inner">
+          <div class="contestant-label">CONTESTANT</div>
+          <div class="contestant-controls">
+            <input id="handleInput" class="input" maxlength="32" placeholder="Enter handle (2–32 chars)" autocomplete="off" />
+            <button class="btn btn-primary" id="btnRegister" type="button">Join Arena</button>
+          </div>
+          <div class="contestant-hint" id="meHint">Not registered yet.</div>
+        </div>
+      </section>
+
+      <main class="arena-layout">
+        <section class="board-panel" aria-labelledby="boardHeading">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Problem board</p>
+              <h2 id="boardHeading">Select a problem</h2>
+            </div>
+            <span class="tag tag-accent">4 per row</span>
+          </div>
+          <div class="problem-grid" id="problemGrid" role="list"></div>
+        </section>
+
+        <aside class="side-panel" aria-labelledby="sideHeading">
+          <div class="side-card">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">Live</p>
+                <h2 id="sideHeading" class="side-title">Scoreboard</h2>
+              </div>
+              <span class="tag tag-live"><span class="dot" aria-hidden="true"></span>LIVE</span>
+            </div>
+            <div class="table-wrap">
+              <table class="table" id="scoreboardTable">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Handle</th>
+                    <th>Solved</th>
+                    <th>FB</th>
+                  </tr>
+                </thead>
+                <tbody id="scoreboardBody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="side-card">
+            <div class="panel-head compact">
+              <div>
+                <p class="eyebrow">Feed</p>
+                <h2 class="side-title">Submissions</h2>
+              </div>
+            </div>
+            <div class="feed" id="feed" aria-live="polite"></div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
+
+    <!-- Problem modal -->
+    <dialog class="problem-modal" id="problemModal">
+      <div class="problem-modal-inner">
+        <div class="problem-modal-head">
+          <div class="problem-modal-title-block">
+            <p class="eyebrow" id="pmEyebrow">Problem</p>
+            <h3 class="problem-modal-title" id="pmTitle">—</h3>
+            <div class="problem-modal-meta" id="pmMeta">—</div>
+          </div>
+          <button class="btn btn-ghost btn-close" id="btnCloseProblem" type="button" aria-label="Close">Close</button>
+        </div>
+        <div class="problem-modal-body" id="pmBody">
+          <div class="pm-loading">Loading…</div>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- Admin modal -->
+    <dialog class="admin-modal" id="adminModal">
+      <div class="admin-modal-inner">
+        <div class="admin-modal-head">
+          <div>
+            <p class="eyebrow">Restricted</p>
+            <h3 class="admin-modal-title">Admin panel</h3>
+            <p class="admin-modal-sub">Protected by <code>ADMIN_PASSWORD</code></p>
+          </div>
+          <button class="btn btn-ghost btn-close" id="btnCloseAdmin" type="button">Close</button>
+        </div>
+        <div class="admin-modal-body">
+          <div class="admin-card">
+            <div class="admin-card-title">Login</div>
+            <div class="admin-row">
+              <input id="adminPass" class="input" type="password" placeholder="Admin password" />
+              <button class="btn btn-primary" id="btnAdminLogin" type="button">Login</button>
+            </div>
+            <div class="hint" id="adminHint">Not logged in.</div>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">Create problem</div>
+            <label class="field-label" for="pTitle">Title</label>
+            <input id="pTitle" class="input" placeholder="A + B" />
+            <label class="field-label" for="pStatement">Statement</label>
+            <textarea id="pStatement" class="textarea textarea-sm" placeholder="Read two integers…"></textarea>
+            <label class="field-label" for="pTl">Time limit (ms)</label>
+            <input id="pTl" class="input" type="number" value="2000" />
+            <button class="btn btn-primary" id="btnCreateProblem" type="button">Create</button>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title">Add test case</div>
+            <label class="field-label" for="tcPid">Problem ID</label>
+            <input id="tcPid" class="input" type="number" placeholder="1" />
+            <label class="field-label" for="tcInput">Input</label>
+            <textarea id="tcInput" class="textarea textarea-sm" placeholder="1 2"></textarea>
+            <label class="field-label" for="tcOut">Expected output</label>
+            <textarea id="tcOut" class="textarea textarea-sm" placeholder="3"></textarea>
+            <div class="admin-row wrap">
+              <label class="check"><input id="tcSample" type="checkbox" /> Sample</label>
+              <input id="tcPos" class="input input-narrow" type="number" value="0" placeholder="pos" />
+            </div>
+            <button class="btn btn-ghost" id="btnAddTc" type="button">Add test case</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>
