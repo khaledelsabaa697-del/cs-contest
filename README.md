@@ -18,7 +18,10 @@ node tests/smoke.mjs       # end-to-end verdicts, API and token checks
 node tests/queue.mjs       # async queue, judging events, startup recovery
 node tests/auth.mjs        # tokens, admin sessions, rate limit, migration
 node tests/scoring.mjs     # contest window, penalty, freeze, rejudge
-```
+node tests/ui-smoke.mjs    # headless Chromium layout/i18n checks
+node tests/ui-ceremony.mjs # sealed gates, ceremony, token recovery, ended state
+node tests/ui-verdict.mjs  # chamber, verdict scale, CE detail, rate limit
+node tests/ui-tablet.mjs   # tablet, first blood, frozen slab, ceremony, certificates
 
 To exercise the Docker judge, run the smoke test with `JUDGE_MODE=docker node tests/smoke.mjs` after building the image.
 
@@ -66,4 +69,4 @@ Leave `JUDGE_MODE` unset for local development; the server prints a loud warning
 
 The rate-limit counters and admin sessions are in-memory, so they reset on restart and are per server process. A single process is assumed; run the contest with one server instance (judge workers are separate async workers inside it).
 
-Existing routes and events are preserved: `/api/problems`, `/api/contestants`, `/api/submissions`, `/api/submissions/recent`, `/api/scoreboard`, `/api/admin/*`, and the `scoreboard:update`, `submission:new`, `submission:judging`, `submission:judged`, `contest:firstblood` socket events. Contestants authenticate with `Authorization: Bearer <token>` (returned once at registration, stored in localStorage); admins authenticate with the session token returned by `POST /api/admin/login`. Submission details exposed to contestants contain only the verdict and a safe message.
+Existing routes and events are preserved: `/api/problems`, `/api/contestants`, `/api/submissions`, `/api/submissions/recent`, `/api/scoreboard`, `/api/admin/*`, and the `scoreboard:update`, `submission:new`, `submission:judging`, `submission:judged`, `contest:firstblood`, `contest:update` socket events. Contestants authenticate with `Authorization: Bearer <token>` (returned once at registration, stored in localStorage); admins authenticate with the session token returned by `POST /api/admin/login`. Submission details exposed to contestants contain only the verdict and a safe message.

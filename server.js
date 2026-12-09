@@ -135,6 +135,10 @@ function addColumnIfMissing(table, column, definition) {
 // Safe migrations for databases created before tokens / memory limits existed.
 addColumnIfMissing("contestants", "token_hash", "TEXT");
 addColumnIfMissing("problems", "memory_limit_mb", "INTEGER NOT NULL DEFAULT 256");
+addColumnIfMissing("contest", "ceremony_started", "INTEGER NOT NULL DEFAULT 0");
+addColumnIfMissing("contest", "ceremony_auto", "INTEGER NOT NULL DEFAULT 0");
+addColumnIfMissing("contest", "ceremony_finished", "INTEGER NOT NULL DEFAULT 0");
+addColumnIfMissing("contest", "ceremony_at", "TEXT");
 
 const auth = createAuth({
   db,
@@ -183,12 +187,19 @@ const queue = createJudgeQueue({
 // REST API
 app.get("/api/health", (req, res) => res.json({ ok: true }));
 
+// Before the start, problem data is sealed for contestants; the Scribe keeps access.
+function problemsSealed(req) {
+  return scoring.getContestInfo().phase === "before" && !auth.isAdmin(req);
+}
+
 app.get("/api/problems", (req, res) => {
+  if (problemsSealed(req)) return res.status(403).json({ error: "The trials have not begun." });
   const problems = db.prepare(`SELECT id, title, statement, time_limit_ms, memory_limit_mb, created_at FROM problems ORDER BY id ASC`).all();
   res.json(problems);
 });
 
 app.get("/api/problems/:id", (req, res) => {
+  if (problemsSealed(req)) return res.status(403).json({ error: "The trials have not begun." });
   const id = Number(req.params.id);
   const problem = db.prepare(`SELECT id, title, statement, time_limit_ms, memory_limit_mb, created_at FROM problems WHERE id = ?`).get(id);
   if (!problem) return res.status(404).json({ error: "Problem not found" });
@@ -218,6 +229,14 @@ app.post("/api/contestants", (req, res) => {
 app.get("/api/contestants", (req, res) => {
   const rows = db.prepare(`SELECT id, handle, created_at FROM contestants ORDER BY id ASC`).all();
   res.json(rows);
+});
+
+// A contestant can recover their identity on another device with their token.
+app.get("/api/me", (req, res) => {
+  const contestant = auth.resolveContestant(req);
+  if (!contestant) return res.status(401).json({ error: "A valid contestant token is required." });
+  const me = db.prepare(`SELECT id, handle, created_at FROM contestants WHERE id = ?`).get(contestant.id);
+  res.json(me);
 });
 
 app.post("/api/submissions", (req, res) => {
@@ -371,14 +390,36 @@ app.get("/api/admin/contest", adminAuth, (req, res) => {
 
 app.post("/api/admin/contest", adminAuth, (req, res) => {
   try {
-    res.json(scoring.updateContest({
+    const info = scoring.updateContest({
       startTime: req.body?.startTime,
       endTime: req.body?.endTime,
       freezeMinutes: req.body?.freezeMinutes,
-    }));
+    });
+    if (req.body?.ceremonyAuto !== undefined) {
+      scoring.setCeremonyAuto(!!req.body.ceremonyAuto);
+    }
+    res.json(scoring.getContestInfo());
   } catch (e) {
     res.status(400).json({ error: String(e?.message || e) });
   }
+});
+
+app.post("/api/admin/ceremony", adminAuth, (req, res) => {
+  res.json(scoring.triggerCeremony());
+});
+
+app.post("/api/admin/ceremony/replay", adminAuth, (req, res) => {
+  // Reset the finished flag so late visitors re-run the sequence.
+  db.prepare(`UPDATE contest SET ceremony_started=1, ceremony_finished=0, ceremony_at=? WHERE id=1`).run(new Date().toISOString());
+  const info = scoring.getContestInfo();
+  io.emit("ceremony:start", { contest: info, scoreboard: scoring.getScoreboardPayload({ asAdmin: true }) });
+  scoring.broadcastScoreboard();
+  // Re-arm the auto-finish timer.
+  setTimeout(() => {
+    db.prepare(`UPDATE contest SET ceremony_finished=1 WHERE id=1`).run();
+    io.emit("ceremony:finished", { at: new Date().toISOString() });
+  }, 20000);
+  res.json(info);
 });
 
 // Rejudge: clear the old solve/verdict, then put the job back on the queue.
@@ -417,6 +458,11 @@ for (const row of pendingRows) queue.enqueue(row.id);
 if (pendingRows.length) {
   console.log(`Re-enqueued ${pendingRows.length} unfinished submission(s) from the database.`);
 }
+
+// Auto-ceremony check: trigger when the contest ends and the admin enabled it.
+setInterval(() => {
+  try { scoring.maybeAutoCeremony(); } catch (e) { console.error("Auto ceremony check failed:", e); }
+}, 10000);
 
 server.listen(PORT, () => {
   const actualPort = server.address()?.port ?? PORT;

@@ -1,176 +1,263 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>CS Contest</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <meta name="theme-color" content="#0E0C0A" />
+    <link rel="icon" href="data:," />
+    <title>CS Trials — Hall of Fame</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="page">
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">⌁</span>
-          <div class="brand-text">
-            <div class="brand-title">CS CONTEST</div>
-            <div class="brand-sub">Live arena • g++ judge • Socket.io</div>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <div class="pill" id="countdownPill">Contest: not scheduled</div>
-          <div class="pill" id="connPill">Connecting…</div>
-          <button class="btn btn-ghost" id="btnOpenAdmin" type="button">Admin</button>
-        </div>
-      </header>
+    <canvas id="fxCanvas" aria-hidden="true"></canvas>
 
-      <section class="contestant-bar" aria-label="Contestant registration">
-        <div class="contestant-inner">
-          <div class="contestant-label">CONTESTANT</div>
-          <div class="contestant-controls">
-            <input id="handleInput" class="input" maxlength="32" placeholder="Enter handle (2–32 chars)" autocomplete="off" />
-            <button class="btn btn-primary" id="btnRegister" type="button">Join Arena</button>
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <div class="cartouche wordmark" aria-label="CS Trials">
+          <span class="cartouche-bar" aria-hidden="true"></span>
+          <span class="wordmark-text">CS TRIALS</span>
+          <span class="cartouche-bar" aria-hidden="true"></span>
+        </div>
+
+        <div class="sun-clock" id="sunClock" aria-label="Contest clock">
+          <svg viewBox="0 0 72 72" aria-hidden="true">
+            <g class="clock-rays">
+              <path d="M36 2v6M36 64v6M2 36h6M64 36h6M12 12l4 4M56 56l4 4M60 12l-4 4M16 56l-4 4" />
+            </g>
+            <circle class="clock-track" cx="36" cy="36" r="27" />
+            <circle class="clock-ring" id="clockRing" cx="36" cy="36" r="27" />
+          </svg>
+          <span class="clock-time" id="clockText">--:--</span>
+        </div>
+
+        <div class="topbar-actions">
+          <span class="ankh" id="ankhIcon" aria-hidden="true" data-i18n-aria="connection">𓋹</span>
+          <button class="icon-btn" id="btnSound" type="button" data-i18n-aria="soundOff" title="Sound off">♪</button>
+          <button class="icon-btn lang-btn" id="btnLang" type="button" data-i18n-aria="language">EN / ع</button>
+          <button class="btn btn-scribe" id="btnOpenAdmin" type="button" data-i18n="scribe">Scribe</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="scroll">
+      <!-- I. THE GATE -->
+      <section class="chamber gate" id="gate" aria-labelledby="gateTitle">
+        <div class="gate-scene" aria-hidden="true">
+          <div class="gate-sun"></div>
+          <div class="door door-left"></div>
+          <div class="door door-right"></div>
+        </div>
+        <div class="gate-content">
+          <p class="eyebrow" data-i18n="gateEyebrow">Chamber I — Arrival</p>
+          <h1 class="gate-title" id="gateTitle" data-i18n="gateTitle">THE TRIALS OF THE HALL</h1>
+          <p class="gate-sub" data-i18n="gateSub">Write your name upon the tablet, then enter</p>
+
+          <div class="registration">
+            <label class="sr-only" for="handleInput" data-i18n="contestant">Contestant</label>
+            <div class="cartouche input-cartouche">
+              <input id="handleInput" class="cartouche-input" maxlength="32" autocomplete="off"
+                     data-i18n-placeholder="writeYourName" placeholder="Write your name" />
+              <button class="btn btn-gold" id="btnRegister" type="button" data-i18n="sealYourName">Seal your name</button>
+            </div>
+            <p class="gate-hint" id="meHint" data-i18n="notRegistered">Your name is not yet sealed.</p>
+            <button class="link-btn" id="btnShowToken" type="button" data-i18n="showToken" hidden>Show my token</button>
           </div>
-          <div class="contestant-hint" id="meHint">Not registered yet.</div>
+
+          <div class="gate-notice" id="tokenNotice" hidden>
+            <p class="gate-notice-text" data-i18n="boundNotice">This name is bound to this browser. Keep your token to sign in on another device.</p>
+            <div class="token-row">
+              <code id="tokenValue"></code>
+              <button class="btn btn-ghost btn-small" id="btnCopyToken" type="button" data-i18n="copyToken">Copy token</button>
+              <button class="btn btn-ghost btn-small" id="btnDismissNotice" type="button" data-i18n="dismiss">Dismiss</button>
+            </div>
+          </div>
+
+          <div class="signin-row">
+            <input id="tokenInput" class="cartouche-input signin-input" autocomplete="off"
+                   data-i18n-placeholder="tokenPlaceholder" placeholder="Paste your token" />
+            <button class="btn btn-ghost btn-small" id="btnSignIn" type="button" data-i18n="signIn">Sign in</button>
+          </div>
+
+          <button class="enter-btn" id="btnEnter" type="button" data-i18n="touchGate">Touch the gate to enter</button>
+          <p class="entered-hint" id="enteredHint" hidden></p>
+          <p class="gate-countdown" id="gateCountdown" hidden></p>
+
+          <div class="ended-banner" id="endedBanner" hidden>
+            <span data-i18n="trialsEnded">The trials have ended</span>
+            <a href="#tablet" data-i18n="seeResults">See the results</a>
+          </div>
         </div>
       </section>
 
-      <main class="arena-layout">
-        <section class="board-panel" aria-labelledby="boardHeading">
-          <div class="panel-head">
+      <div class="zigzag divider" aria-hidden="true"></div>
+
+      <!-- II. HALL OF TRIALS -->
+      <section class="chamber hall" id="hall" aria-labelledby="hallHeading">
+        <div class="chamber-head">
+          <div>
+            <p class="eyebrow" data-i18n="hallEyebrow">Chamber II — The trials</p>
+            <h2 id="hallHeading" data-i18n="hallTitle">Hall of Trials</h2>
+          </div>
+          <p class="chamber-note" data-i18n="hallNote">Choose a gateway</p>
+        </div>
+        <div class="pylon-grid" id="problemGrid" role="list"></div>
+      </section>
+
+      <div class="zigzag divider" aria-hidden="true"></div>
+
+      <!-- III. THE TABLET -->
+      <section class="chamber tablet" id="tablet" aria-labelledby="tabletHeading">
+        <div class="chamber-head">
+          <div>
+            <p class="eyebrow" data-i18n="tabletEyebrow">Chamber III — The record</p>
+            <h2 id="tabletHeading" data-i18n="tabletTitle">The Tablet</h2>
+          </div>
+          <span class="tag tag-frozen" id="freezeTag" hidden data-i18n="frozen">The tablet is sealed</span>
+          <span class="tag tag-live" id="liveTag"><span class="dot" aria-hidden="true"></span><span data-i18n="live">Live</span></span>
+        </div>
+        <div class="tablet-slab">
+          <div class="frozen-slab" id="frozenSlab">
             <div>
-              <p class="eyebrow">Problem board</p>
-              <h2 id="boardHeading">Select a problem</h2>
+              <div class="seal">☉</div>
+              <div class="seal-text" data-i18n="frozen">The tablet is sealed</div>
+              <div class="seal-sub" data-i18n="freezeAnnouncement">The tablet has been sealed for the final minutes.</div>
             </div>
-            <span class="tag tag-accent">4 per row</span>
           </div>
-          <div class="problem-grid" id="problemGrid" role="list"></div>
-        </section>
+          <div class="table-wrap">
+            <table class="table" id="scoreboardTable">
+              <thead>
+                <tr id="scoreboardHeadRow"></tr>
+              </thead>
+              <tbody id="scoreboardBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
 
-        <aside class="side-panel" aria-labelledby="sideHeading">
-          <div class="side-card">
-            <div class="panel-head compact">
-              <div>
-                <p class="eyebrow">Live</p>
-                <h2 id="sideHeading" class="side-title">Scoreboard</h2>
-              </div>
-              <span class="tag tag-frozen" id="freezeTag" hidden>FROZEN</span>
-              <span class="tag tag-live" id="liveTag"><span class="dot" aria-hidden="true"></span>LIVE</span>
-            </div>
-            <div class="table-wrap">
-              <table class="table" id="scoreboardTable">
-                <thead>
-                  <tr id="scoreboardHeadRow">
-                    <th>#</th>
-                    <th>Handle</th>
-                    <th>Solved</th>
-                    <th>Penalty</th>
-                    <th>FB</th>
-                  </tr>
-                </thead>
-                <tbody id="scoreboardBody"></tbody>
-              </table>
-            </div>
-          </div>
+      <div class="zigzag divider" aria-hidden="true"></div>
 
-          <div class="side-card">
-            <div class="panel-head compact">
-              <div>
-                <p class="eyebrow">Feed</p>
-                <h2 class="side-title">Submissions</h2>
-              </div>
-            </div>
-            <div class="feed" id="feed" aria-live="polite"></div>
+      <!-- IV. THE SCRIBES' RECORD -->
+      <section class="chamber record" id="record" aria-labelledby="recordHeading">
+        <div class="chamber-head">
+          <div>
+            <p class="eyebrow" data-i18n="recordEyebrow">Chamber IV — The chronicle</p>
+            <h2 id="recordHeading" data-i18n="recordTitle">The Scribes' Record</h2>
           </div>
-        </aside>
-      </main>
-    </div>
+        </div>
+        <div class="papyrus-strip" id="feed" aria-live="polite"></div>
+      </section>
+    </main>
 
     <div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
 
-    <!-- Problem modal -->
+    <div class="firstblood-overlay" id="firstBloodOverlay" aria-hidden="true">
+      <div class="fb-rays"></div>
+      <div class="fb-sun"></div>
+      <div class="fb-banner" id="firstBloodBanner"></div>
+    </div>
+
+    <div class="freeze-announcement" id="freezeAnnouncement" aria-live="polite"></div>
+
+    <div class="ceremony-screen" id="ceremonyScreen">
+      <h1 class="ceremony-title" data-i18n="judgmentTitle">THE JUDGMENT OF THE HALL</h1>
+      <div class="ceremony-ranks" id="ceremonyRanks"></div>
+      <div class="ceremony-podium" id="ceremonyPodium"></div>
+      <div class="ceremony-results" id="ceremonyResults">
+        <div class="tablet-slab" id="ceremonyTablet"></div>
+      </div>
+      <div class="certificates" id="ceremonyCertificates"></div>
+    </div>
+
+    <!-- Problem dialog (Phase 3 replaces this with the full chamber) -->
     <dialog class="problem-modal" id="problemModal">
       <div class="problem-modal-inner">
         <div class="problem-modal-head">
           <div class="problem-modal-title-block">
-            <p class="eyebrow" id="pmEyebrow">Problem</p>
+            <p class="eyebrow" id="pmEyebrow" data-i18n="problem">Problem</p>
             <h3 class="problem-modal-title" id="pmTitle">—</h3>
             <div class="problem-modal-meta" id="pmMeta">—</div>
           </div>
-          <button class="btn btn-ghost btn-close" id="btnCloseProblem" type="button" aria-label="Close">Close</button>
+          <button class="btn btn-ghost btn-close" id="btnCloseProblem" type="button" data-i18n="backToHall">Return to the Hall</button>
         </div>
         <div class="problem-modal-body" id="pmBody">
-          <div class="pm-loading">Loading…</div>
+          <div class="pm-loading" data-i18n="loading">Loading…</div>
         </div>
       </div>
     </dialog>
 
-    <!-- Admin modal -->
+    <!-- The Scribe's Desk -->
     <dialog class="admin-modal" id="adminModal">
       <div class="admin-modal-inner">
         <div class="admin-modal-head">
           <div>
-            <p class="eyebrow">Restricted</p>
-            <h3 class="admin-modal-title">Admin panel</h3>
-            <p class="admin-modal-sub">Protected by <code>ADMIN_PASSWORD</code></p>
+            <p class="eyebrow" data-i18n="gate">The Gate</p>
+            <h3 class="admin-modal-title" data-i18n="adminPanel">The Scribe's Desk</h3>
+            <p class="admin-modal-sub" data-i18n="adminSub">Protected by ADMIN_PASSWORD</p>
           </div>
-          <button class="btn btn-ghost btn-close" id="btnCloseAdmin" type="button">Close</button>
+          <button class="btn btn-ghost btn-close" id="btnCloseAdmin" type="button" data-i18n="close">Close</button>
         </div>
         <div class="admin-modal-body">
           <div class="admin-card">
-            <div class="admin-card-title">Login</div>
+            <div class="admin-card-title" data-i18n="login">Login</div>
             <div class="admin-row">
-              <input id="adminPass" class="input" type="password" placeholder="Admin password" />
-              <button class="btn btn-primary" id="btnAdminLogin" type="button">Login</button>
+              <input id="adminPass" class="input" type="password" data-i18n-placeholder="adminPasswordPlaceholder" placeholder="Admin password" />
+              <button class="btn btn-primary" id="btnAdminLogin" type="button" data-i18n="login">Login</button>
             </div>
-            <div class="hint" id="adminHint">Not logged in.</div>
+            <div class="hint" id="adminHint" data-i18n="notLoggedIn">Not logged in.</div>
           </div>
           <div class="admin-card">
-            <div class="admin-card-title">Contest window</div>
-            <label class="field-label" for="ctStart">Start (local time)</label>
+            <div class="admin-card-title" data-i18n="contestWindow">Contest window</div>
+            <label class="field-label" for="ctStart" data-i18n="startLocal">Start (local time)</label>
             <input id="ctStart" class="input" type="datetime-local" />
-            <label class="field-label" for="ctEnd">End (local time)</label>
+            <label class="field-label" for="ctEnd" data-i18n="endLocal">End (local time)</label>
             <input id="ctEnd" class="input" type="datetime-local" />
-            <label class="field-label" for="ctFreeze">Freeze last N minutes</label>
+            <label class="field-label" for="ctFreeze" data-i18n="freezeMinutes">Freeze last N minutes</label>
             <input id="ctFreeze" class="input" type="number" min="0" value="0" />
-            <button class="btn btn-ghost" id="btnSaveContest" type="button">Save settings</button>
-            <div class="hint" id="contestHint">No window set — submissions are always accepted.</div>
+            <button class="btn btn-ghost" id="btnSaveContest" type="button" data-i18n="saveSettings">Save settings</button>
+            <div class="hint" id="contestHint" data-i18n="noWindow">No window set — offerings are always received.</div>
           </div>
           <div class="admin-card">
-            <div class="admin-card-title">Create problem</div>
-            <label class="field-label" for="pTitle">Title</label>
-            <input id="pTitle" class="input" placeholder="A + B" />
-            <label class="field-label" for="pStatement">Statement</label>
-            <textarea id="pStatement" class="textarea textarea-sm" placeholder="Read two integers…"></textarea>
-            <label class="field-label" for="pTl">Time limit (ms)</label>
+            <div class="admin-card-title" data-i18n="createProblem">Carve a problem</div>
+            <label class="field-label" for="pTitle" data-i18n="title">Title</label>
+            <input id="pTitle" class="input" data-i18n-placeholder="title" placeholder="A + B" />
+            <label class="field-label" for="pStatement" data-i18n="statement">Statement</label>
+            <textarea id="pStatement" class="textarea textarea-sm" data-i18n-placeholder="statement" placeholder="Read two integers…"></textarea>
+            <label class="field-label" for="pTl" data-i18n="timeLimitMs">Time limit (ms)</label>
             <input id="pTl" class="input" type="number" value="2000" />
-            <label class="field-label" for="pMem">Memory limit (MB)</label>
+            <label class="field-label" for="pMem" data-i18n="memoryLimitMb">Memory limit (MB)</label>
             <input id="pMem" class="input" type="number" value="256" />
-            <button class="btn btn-primary" id="btnCreateProblem" type="button">Create</button>
+            <button class="btn btn-primary" id="btnCreateProblem" type="button" data-i18n="create">Create</button>
           </div>
           <div class="admin-card">
-            <div class="admin-card-title">Add test case</div>
-            <label class="field-label" for="tcPid">Problem ID</label>
+            <div class="admin-card-title" data-i18n="addTestcase">Add a test case</div>
+            <label class="field-label" for="tcPid" data-i18n="problemId">Problem ID</label>
             <input id="tcPid" class="input" type="number" placeholder="1" />
-            <label class="field-label" for="tcInput">Input</label>
-            <textarea id="tcInput" class="textarea textarea-sm" placeholder="1 2"></textarea>
-            <label class="field-label" for="tcOut">Expected output</label>
-            <textarea id="tcOut" class="textarea textarea-sm" placeholder="3"></textarea>
+            <label class="field-label" for="tcInput" data-i18n="input">Input</label>
+            <textarea id="tcInput" class="textarea textarea-sm" data-i18n-placeholder="input" placeholder="1 2"></textarea>
+            <label class="field-label" for="tcOut" data-i18n="expectedOutput">Expected output</label>
+            <textarea id="tcOut" class="textarea textarea-sm" data-i18n-placeholder="expectedOutput" placeholder="3"></textarea>
             <div class="admin-row wrap">
-              <label class="check"><input id="tcSample" type="checkbox" /> Sample</label>
-              <input id="tcPos" class="input input-narrow" type="number" value="0" placeholder="pos" />
+              <label class="check"><input id="tcSample" type="checkbox" /> <span data-i18n="sample">Sample</span></label>
+              <input id="tcPos" class="input input-narrow" type="number" value="0" placeholder="0" />
             </div>
-            <button class="btn btn-ghost" id="btnAddTc" type="button">Add test case</button>
+            <button class="btn btn-ghost" id="btnAddTc" type="button" data-i18n="add">Add test case</button>
+          </div>
+          <div class="admin-card">
+            <div class="admin-card-title" data-i18n="ceremony">Closing ceremony</div>
+            <label class="check"><input id="ceremonyAuto" type="checkbox" /> <span data-i18n="autoCeremony">Auto ceremony at contest end</span></label>
+            <div class="ceremony-btns">
+              <button class="btn btn-primary" id="btnBeginCeremony" type="button" data-i18n="ceremony">Begin ceremony</button>
+              <button class="btn btn-ghost" id="btnReplayCeremony" type="button" data-i18n="replayCeremony">Replay ceremony</button>
+            </div>
+            <div class="hint" id="ceremonyHint">—</div>
           </div>
         </div>
       </div>
     </dialog>
 
+    <script src="/i18n.js"></script>
+    <script src="/fx.js"></script>
+    <script src="/sound.js"></script>
     <script src="/socket.io/socket.io.js"></script>
     <script src="/app.js"></script>
   </body>

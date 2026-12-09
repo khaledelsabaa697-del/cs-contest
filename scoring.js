@@ -28,6 +28,8 @@ export function createScoring({ db, io }) {
 
   function freezeInfo() {
     const s = settings();
+    // The ceremony unfreezes the real results for everyone.
+    if (s.ceremony_started) return { frozen: false, freezeAt: null };
     const end = parseTime(s.end_time);
     const freezeMs = Math.max(0, Number(s.freeze_minutes) || 0) * 60000;
     const freezeAt = end && freezeMs > 0 ? new Date(end.getTime() - freezeMs) : null;
@@ -49,6 +51,10 @@ export function createScoring({ db, io }) {
       serverNow: new Date(now).toISOString(),
       phase,
       frozen: freezeInfo().frozen,
+      ceremonyStarted: !!s.ceremony_started,
+      ceremonyAuto: !!s.ceremony_auto,
+      ceremonyFinished: !!s.ceremony_finished,
+      ceremonyAt: s.ceremony_at || null,
     };
   }
 
@@ -61,8 +67,10 @@ export function createScoring({ db, io }) {
     const freeze = Math.max(0, Math.min(120, Number(freezeMinutes) || 0));
     db.prepare("UPDATE contest SET start_time=?, end_time=?, freeze_minutes=? WHERE id=1")
       .run(start ? start.toISOString() : null, end ? end.toISOString() : null, freeze);
+    const info = getContestInfo();
+    io.emit("contest:update", info);
     broadcastScoreboard();
-    return getContestInfo();
+    return info;
   }
 
   function submissionWindowError() {
@@ -212,9 +220,12 @@ export function createScoring({ db, io }) {
   }
 
   function getScoreboardPayload({ asAdmin = false } = {}) {
+    const s = settings();
     const info = freezeInfo();
+    // Ceremony unfreezes the real results for everyone.
+    const live = s.ceremony_started ? true : asAdmin;
     return buildScoreboard({
-      cutoff: info.frozen && !asAdmin ? info.freezeAt : null,
+      cutoff: info.frozen && !live ? info.freezeAt : null,
     });
   }
 
@@ -229,6 +240,36 @@ export function createScoring({ db, io }) {
     }
   }
 
+  function triggerCeremony() {
+    const s = settings();
+    if (s.ceremony_started) return getContestInfo();
+    db.prepare(`UPDATE contest SET ceremony_started=1, ceremony_finished=0, ceremony_at=? WHERE id=1`)
+      .run(nowIso());
+    // The ceremony has a fixed duration; after it, late visitors see results directly.
+    setTimeout(() => {
+      db.prepare(`UPDATE contest SET ceremony_finished=1 WHERE id=1`).run();
+      io.emit("ceremony:finished", { at: new Date().toISOString() });
+    }, 20000);
+    const info = getContestInfo();
+    io.emit("ceremony:start", { contest: info, scoreboard: getScoreboardPayload({ asAdmin: true }) });
+    broadcastScoreboard();
+    return info;
+  }
+
+  function setCeremonyAuto(value) {
+    db.prepare(`UPDATE contest SET ceremony_auto=? WHERE id=1`).run(value ? 1 : 0);
+    return getContestInfo();
+  }
+
+  function maybeAutoCeremony() {
+    const info = getContestInfo();
+    if (info.phase !== "ended") return false;
+    const s = settings();
+    if (!s.ceremony_auto || s.ceremony_started) return false;
+    triggerCeremony();
+    return true;
+  }
+
   return {
     recordAccepted,
     prepareRejudge,
@@ -238,5 +279,8 @@ export function createScoring({ db, io }) {
     updateContest,
     submissionWindowError,
     freezeInfo,
+    triggerCeremony,
+    setCeremonyAuto,
+    maybeAutoCeremony,
   };
 }

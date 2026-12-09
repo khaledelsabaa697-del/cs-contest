@@ -16,6 +16,13 @@
     "socket.io": "^4.7.5"
   },
   "devDependencies": {
+    "@fontsource/amiri": "^5.3.1",
+    "@fontsource/cinzel": "^5.3.1",
+    "@fontsource/cinzel-decorative": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/noto-sans-egyptian-hieroglyphs": "^5.3.1",
+    "@fontsource/spectral": "^5.3.1",
+    "playwright-core": "^1.65.2",
     "socket.io-client": "^4.8.4"
   }
 }
