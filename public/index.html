@@ -23,6 +23,7 @@
           </div>
         </div>
         <div class="topbar-actions">
+          <div class="pill" id="countdownPill">Contest: not scheduled</div>
           <div class="pill" id="connPill">Connecting…</div>
           <button class="btn btn-ghost" id="btnOpenAdmin" type="button">Admin</button>
         </div>
@@ -58,15 +59,17 @@
                 <p class="eyebrow">Live</p>
                 <h2 id="sideHeading" class="side-title">Scoreboard</h2>
               </div>
-              <span class="tag tag-live"><span class="dot" aria-hidden="true"></span>LIVE</span>
+              <span class="tag tag-frozen" id="freezeTag" hidden>FROZEN</span>
+              <span class="tag tag-live" id="liveTag"><span class="dot" aria-hidden="true"></span>LIVE</span>
             </div>
             <div class="table-wrap">
               <table class="table" id="scoreboardTable">
                 <thead>
-                  <tr>
+                  <tr id="scoreboardHeadRow">
                     <th>#</th>
                     <th>Handle</th>
                     <th>Solved</th>
+                    <th>Penalty</th>
                     <th>FB</th>
                   </tr>
                 </thead>
@@ -128,6 +131,17 @@
             <div class="hint" id="adminHint">Not logged in.</div>
           </div>
           <div class="admin-card">
+            <div class="admin-card-title">Contest window</div>
+            <label class="field-label" for="ctStart">Start (local time)</label>
+            <input id="ctStart" class="input" type="datetime-local" />
+            <label class="field-label" for="ctEnd">End (local time)</label>
+            <input id="ctEnd" class="input" type="datetime-local" />
+            <label class="field-label" for="ctFreeze">Freeze last N minutes</label>
+            <input id="ctFreeze" class="input" type="number" min="0" value="0" />
+            <button class="btn btn-ghost" id="btnSaveContest" type="button">Save settings</button>
+            <div class="hint" id="contestHint">No window set — submissions are always accepted.</div>
+          </div>
+          <div class="admin-card">
             <div class="admin-card-title">Create problem</div>
             <label class="field-label" for="pTitle">Title</label>
             <input id="pTitle" class="input" placeholder="A + B" />
@@ -135,6 +149,8 @@
             <textarea id="pStatement" class="textarea textarea-sm" placeholder="Read two integers…"></textarea>
             <label class="field-label" for="pTl">Time limit (ms)</label>
             <input id="pTl" class="input" type="number" value="2000" />
+            <label class="field-label" for="pMem">Memory limit (MB)</label>
+            <input id="pMem" class="input" type="number" value="256" />
             <button class="btn btn-primary" id="btnCreateProblem" type="button">Create</button>
           </div>
           <div class="admin-card">

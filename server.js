@@ -7,17 +7,33 @@ import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { DatabaseSync } from "node:sqlite";
 import { Server as SocketIOServer } from "socket.io";
-import { spawn } from "child_process";
+import { createJudgeQueue } from "./queue.js";
+import { createScoring } from "./scoring.js";
+import { createJudge } from "./judge.js";
+import { createDockerRunner } from "./docker.js";
+import { createAuth, hashToken } from "./auth.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "admin123";
-const RUN_TIMEOUT_MS = 2000; // judge execution timeout (ms)
-const MAX_OUTPUT_BYTES = 64 * 1024;
+const RUN_TIMEOUT_MS = 2000; // fallback judge execution timeout (ms)
+const JUDGE_WORKERS = Math.max(1, Number(process.env.JUDGE_WORKERS || 2) || 2);
+const SUBMISSION_COOLDOWN_MS = Math.max(0, Number(process.env.SUBMISSION_COOLDOWN_MS ?? 10000) || 0);
+const JUDGE_MODE = process.env.JUDGE_MODE === "docker" ? "docker" : "local";
+const JUDGE_IMAGE = process.env.JUDGE_IMAGE || "cs-contest-judge";
+const COMPILE_TIMEOUT_MS = Math.max(1000, Number(process.env.COMPILE_TIMEOUT_MS || 10000) || 10000);
+const DEFAULT_MEMORY_MB = Math.max(64, Number(process.env.DEFAULT_MEMORY_MB || 256) || 256);
+if (process.env.JUDGE_MODE && !["local", "docker"].includes(process.env.JUDGE_MODE)) {
+  console.error("JUDGE_MODE must be 'local' or 'docker'.");
+  process.exit(1);
+}
 const SSL_CERT_PATH = process.env.SSL_CERT_PATH;
 const SSL_KEY_PATH = process.env.SSL_KEY_PATH;
+// Allow tests / multiple instances to use isolated databases and run dirs.
+const DB_PATH = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : path.join(__dirname, "contest.db");
+const RUNS_DIR = process.env.RUNS_DIR ? path.resolve(process.env.RUNS_DIR) : path.join(__dirname, "runs");
 
 const app = express();
 
@@ -40,8 +56,7 @@ const publicDir = path.join(__dirname, "public");
 app.use(express.static(publicDir));
 
 // DB setup
-const dbPath = path.join(__dirname, "contest.db");
-const db = new DatabaseSync(dbPath);
+const db = new DatabaseSync(DB_PATH);
 
 db.exec(`
 PRAGMA journal_mode = WAL;
@@ -75,7 +90,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   contestant_id INTEGER NOT NULL,
   problem_id INTEGER NOT NULL,
   code TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'Pending', -- Pending|Accepted|Wrong Answer|Runtime Error|Compilation Error|Time Limit Exceeded
+  status TEXT NOT NULL DEFAULT 'Pending', -- Pending|Judging|Accepted|Wrong Answer|Runtime Error|Compilation Error|Time Limit Exceeded|Memory Limit Exceeded
   verdict_detail TEXT NOT NULL DEFAULT '',
   is_first_blood INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -97,245 +112,85 @@ CREATE TABLE IF NOT EXISTS solves (
   FOREIGN KEY(submission_id) REFERENCES submissions(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS contest (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  start_time TEXT,
+  end_time TEXT,
+  freeze_minutes INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO contest (id) VALUES (1);
+
 CREATE INDEX IF NOT EXISTS idx_submissions_problem ON submissions(problem_id);
 CREATE INDEX IF NOT EXISTS idx_submissions_contestant ON submissions(contestant_id);
 CREATE INDEX IF NOT EXISTS idx_solves_problem ON solves(problem_id);
 `);
 
-// Helpers
-function nowIso() {
-  return new Date().toISOString();
+function addColumnIfMissing(table, column, definition) {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
-function normalizeOutput(s) {
-  return (s ?? "").replace(/\r\n/g, "\n").trimEnd();
+// Safe migrations for databases created before tokens / memory limits existed.
+addColumnIfMissing("contestants", "token_hash", "TEXT");
+addColumnIfMissing("problems", "memory_limit_mb", "INTEGER NOT NULL DEFAULT 256");
+
+const auth = createAuth({
+  db,
+  adminPassword: ADMIN_PASSWORD,
+  rateLimitMs: SUBMISSION_COOLDOWN_MS,
+});
+const adminAuth = auth.adminAuth;
+
+const scoring = createScoring({ db, io });
+const dockerRunner = createDockerRunner({
+  image: JUDGE_IMAGE,
+  compileTimeoutMs: COMPILE_TIMEOUT_MS,
+  maxOutputBytes: 64 * 1024,
+  compileOutputBytes: 4000,
+  memoryMb: DEFAULT_MEMORY_MB,
+});
+const judge = createJudge({
+  db,
+  io,
+  scoring,
+  config: {
+    runsDir: RUNS_DIR,
+    fallbackTimeoutMs: RUN_TIMEOUT_MS,
+    compileTimeoutMs: COMPILE_TIMEOUT_MS,
+    judgeMode: JUDGE_MODE,
+    dockerRunner,
+  },
+});
+
+if (JUDGE_MODE === "local") {
+  console.warn("\n" + "!".repeat(72));
+  console.warn("WARNING: JUDGE_MODE=local — student code runs directly on this host.");
+  console.warn("For a real contest, build judge/Dockerfile and set JUDGE_MODE=docker.");
+  console.warn("!".repeat(72) + "\n");
+} else {
+  console.log(`Judge mode: docker (image ${JUDGE_IMAGE}).`);
 }
 
-function adminAuth(req, res, next) {
-  const header = req.headers.authorization || "";
-  if (!header.startsWith("Bearer ")) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-  const token = header.slice("Bearer ".length);
-  if (token !== ADMIN_PASSWORD) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-  next();
-}
-
-function ensureDirs() {
-  const runsDir = path.join(__dirname, "runs");
-  if (!fs.existsSync(runsDir)) fs.mkdirSync(runsDir, { recursive: true });
-  return runsDir;
-}
-
-async function runCommand(cmd, args, opts = {}) {
-  return new Promise((resolve) => {
-    const child = spawn(cmd, args, {
-      cwd: opts.cwd || __dirname,
-      windowsHide: true,
-      env: { ...process.env, ...(opts.env || {}) }
-    });
-    let stdout = "";
-    let stderr = "";
-    let killed = false;
-
-    const timer = setTimeout(() => {
-      killed = true;
-      try { child.kill(); } catch {}
-    }, opts.timeoutMs || RUN_TIMEOUT_MS);
-
-    child.stdout.on("data", (d) => {
-      if (stdout.length < MAX_OUTPUT_BYTES) stdout += d.toString();
-    });
-    child.stderr.on("data", (d) => {
-      if (stderr.length < MAX_OUTPUT_BYTES) stderr += d.toString();
-    });
-
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr, killed, timeout: killed });
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: String(err), killed: false, timeout: false, error: true });
-    });
-  });
-}
-
-async function judgeSubmission(submissionId) {
-  const runsDir = ensureDirs();
-
-  const subStmt = db.prepare(`
-    SELECT s.*, c.handle, p.title AS problem_title
-    FROM submissions s
-    JOIN contestants c ON c.id = s.contestant_id
-    JOIN problems p ON p.id = s.problem_id
-    WHERE s.id = ?
-  `);
-  const submission = subStmt.get(submissionId);
-  if (!submission) return;
-
-  const tcs = db.prepare(`
-    SELECT input, expected_output FROM test_cases
-    WHERE problem_id = ?
-    ORDER BY position ASC, id ASC
-  `).all(submission.problem_id);
-
-  if (!tcs || tcs.length === 0) {
-    db.prepare(`UPDATE submissions SET status=?, verdict_detail=?, judged_at=? WHERE id=?`)
-      .run("Wrong Answer", "No test cases configured for this problem.", nowIso(), submissionId);
-    io.emit("submission:judged", { submissionId, status: "Wrong Answer" });
-    await broadcastScoreboard();
-    return;
-  }
-
-  const jobId = crypto.randomBytes(8).toString("hex");
-  const jobDir = path.join(runsDir, `sub_${submissionId}_${jobId}`);
-  fs.mkdirSync(jobDir, { recursive: true });
-
-  const cppPath = path.join(jobDir, "main.cpp");
-  const exePath = path.join(jobDir, "main.exe");
-  fs.writeFileSync(cppPath, submission.code, "utf8");
-
-  // Compile
-  const compileRes = await runCommand("g++", ["-O2", "-std=c++17", cppPath, "-o", exePath], {
-    cwd: jobDir,
-    timeoutMs: 10000
-  });
-
-  if (compileRes.error || !fs.existsSync(exePath)) {
-    const detail = (compileRes.stderr || compileRes.stdout || "Compilation failed.").slice(0, 4000);
-    db.prepare(`UPDATE submissions SET status=?, verdict_detail=?, judged_at=? WHERE id=?`)
-      .run("Compilation Error", detail, nowIso(), submissionId);
-    cleanupDir(jobDir);
-    io.emit("submission:judged", { submissionId, status: "Compilation Error", contestant: submission.handle, problem: submission.problem_title });
-    await broadcastScoreboard();
-    return;
-  }
-
-  // Run against test cases
-  let finalStatus = "Accepted";
-  let finalDetail = "All test cases passed.";
-
-  for (let i = 0; i < tcs.length; i++) {
-    const tc = tcs[i];
-    const runRes = await runCommand(exePath, [], {
-      cwd: jobDir,
-      timeoutMs: RUN_TIMEOUT_MS,
-      env: {}
-    });
-
-    if (runRes.timeout) {
-      finalStatus = "Time Limit Exceeded";
-      finalDetail = `Time limit exceeded on test case ${i + 1}.`;
-      break;
-    }
-    if (runRes.code !== 0 && !runRes.timeout) {
-      finalStatus = "Runtime Error";
-      finalDetail = `Runtime error on test case ${i + 1} (exit code ${runRes.code}).\n${(runRes.stderr || "").slice(0, 2000)}`;
-      break;
-    }
-
-    const actual = normalizeOutput(runRes.stdout);
-    const expected = normalizeOutput(tc.expected_output);
-    if (actual !== expected) {
-      finalStatus = "Wrong Answer";
-      finalDetail = `Wrong answer on test case ${i + 1}.\nExpected:\n${expected.slice(0, 1000)}\n\nGot:\n${actual.slice(0, 1000)}`;
-      break;
-    }
-  }
-
-  // Persist result + first blood
-  let isFirstBlood = 0;
-  if (finalStatus === "Accepted") {
-    const existingSolve = db.prepare(`SELECT id, is_first_blood FROM solves WHERE problem_id = ? ORDER BY solved_at ASC, id ASC LIMIT 1`).get(submission.problem_id);
-    const alreadySolved = db.prepare(`SELECT id FROM solves WHERE contestant_id = ? AND problem_id = ?`).get(submission.contestant_id, submission.problem_id);
-
-    if (!alreadySolved) {
-      const isFb = (!existingSolve) ? 1 : 0;
-      isFirstBlood = isFb;
-      db.prepare(`INSERT INTO solves (contestant_id, problem_id, submission_id, is_first_blood) VALUES (?, ?, ?, ?)`)
-        .run(submission.contestant_id, submission.problem_id, submissionId, isFb);
-    }
-  }
-
-  db.prepare(`UPDATE submissions SET status=?, verdict_detail=?, is_first_blood=?, judged_at=? WHERE id=?`)
-    .run(finalStatus, finalDetail, isFirstBlood, nowIso(), submissionId);
-
-  cleanupDir(jobDir);
-
-  io.emit("submission:judged", {
-    submissionId,
-    status: finalStatus,
-    contestant: submission.handle,
-    problem: submission.problem_title,
-    problemId: submission.problem_id,
-    isFirstBlood: !!isFirstBlood
-  });
-
-  if (finalStatus === "Accepted" && isFirstBlood) {
-    io.emit("contest:firstblood", {
-      contestant: submission.handle,
-      problem: submission.problem_title,
-      problemId: submission.problem_id,
-      submissionId
-    });
-  }
-
-  await broadcastScoreboard();
-}
-
-function cleanupDir(dir) {
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-}
-
-async function broadcastScoreboard() {
-  const rows = db.prepare(`
-    SELECT
-      c.id AS contestant_id,
-      c.handle,
-      COUNT(sv.id) AS solved,
-      COALESCE(SUM(sv.is_first_blood), 0) AS first_bloods
-    FROM contestants c
-    LEFT JOIN solves sv ON sv.contestant_id = c.id
-    GROUP BY c.id, c.handle
-    ORDER BY solved DESC, first_bloods DESC, c.handle ASC
-  `).all();
-
-  const problems = db.prepare(`SELECT id, title FROM problems ORDER BY id ASC`).all();
-
-  const perContestant = {};
-  for (const c of rows) perContestant[c.contestant_id] = { handle: c.handle, solved: c.solved, first_bloods: c.first_bloods, problems: {} };
-
-  const solveRows = db.prepare(`
-    SELECT sv.contestant_id, sv.problem_id, sv.is_first_blood, sv.solved_at
-    FROM solves sv
-  `).all();
-
-  for (const sr of solveRows) {
-    if (!perContestant[sr.contestant_id]) continue;
-    perContestant[sr.contestant_id].problems[sr.problem_id] = {
-      solved: true,
-      isFirstBlood: !!sr.is_first_blood,
-      solvedAt: sr.solved_at
-    };
-  }
-
-  io.emit("scoreboard:update", { problems, scoreboard: rows, details: perContestant });
-}
+// FIFO queue with N workers; jobs are enqueued by POST /api/submissions and
+// re-enqueued from the database on startup.
+const queue = createJudgeQueue({
+  workers: JUDGE_WORKERS,
+  run: (id) => judge.judgeSubmission(id),
+});
 
 // REST API
 app.get("/api/health", (req, res) => res.json({ ok: true }));
 
 app.get("/api/problems", (req, res) => {
-  const problems = db.prepare(`SELECT id, title, statement, time_limit_ms, created_at FROM problems ORDER BY id ASC`).all();
+  const problems = db.prepare(`SELECT id, title, statement, time_limit_ms, memory_limit_mb, created_at FROM problems ORDER BY id ASC`).all();
   res.json(problems);
 });
 
 app.get("/api/problems/:id", (req, res) => {
   const id = Number(req.params.id);
-  const problem = db.prepare(`SELECT id, title, statement, time_limit_ms, created_at FROM problems WHERE id = ?`).get(id);
+  const problem = db.prepare(`SELECT id, title, statement, time_limit_ms, memory_limit_mb, created_at FROM problems WHERE id = ?`).get(id);
   if (!problem) return res.status(404).json({ error: "Problem not found" });
   const samples = db.prepare(`SELECT input, expected_output FROM test_cases WHERE problem_id = ? AND is_sample = 1 ORDER BY position ASC, id ASC`).all(id);
   res.json({ ...problem, samples });
@@ -346,12 +201,15 @@ app.post("/api/contestants", (req, res) => {
   if (!handle || handle.length < 2 || handle.length > 32) {
     return res.status(400).json({ error: "Handle must be 2-32 characters." });
   }
+  // Raw token is returned exactly once; only its hash is stored.
+  const token = crypto.randomBytes(24).toString("hex");
   try {
-    const info = db.prepare(`INSERT INTO contestants (handle) VALUES (?)`).run(handle);
+    const info = db.prepare(`INSERT INTO contestants (handle, token_hash) VALUES (?, ?)`)
+      .run(handle, hashToken(token));
     const contestant = db.prepare(`SELECT id, handle, created_at FROM contestants WHERE id = ?`).get(info.lastInsertRowid);
     io.emit("contestants:update");
-    broadcastScoreboard();
-    res.status(201).json(contestant);
+    scoring.broadcastScoreboard();
+    res.status(201).json({ ...contestant, token });
   } catch (e) {
     return res.status(409).json({ error: "Handle already exists." });
   }
@@ -362,35 +220,41 @@ app.get("/api/contestants", (req, res) => {
   res.json(rows);
 });
 
-app.post("/api/submissions", async (req, res) => {
-  const contestantId = Number(req.body?.contestantId);
+app.post("/api/submissions", (req, res) => {
+  // The token is authoritative: any contestantId in the body is ignored.
+  const contestant = auth.resolveContestant(req);
+  if (!contestant) return res.status(401).json({ error: "A valid contestant token is required." });
+  const contestantId = contestant.id;
+
   const problemId = Number(req.body?.problemId);
   const code = String(req.body?.code || "");
 
-  if (!contestantId || !problemId) return res.status(400).json({ error: "contestantId and problemId are required." });
+  if (!problemId) return res.status(400).json({ error: "problemId is required." });
   if (!code.trim()) return res.status(400).json({ error: "Code is empty." });
   if (code.length > 200000) return res.status(400).json({ error: "Code too large." });
 
-  const c = db.prepare(`SELECT id FROM contestants WHERE id = ?`).get(contestantId);
-  if (!c) return res.status(404).json({ error: "Contestant not found." });
   const p = db.prepare(`SELECT id FROM problems WHERE id = ?`).get(problemId);
   if (!p) return res.status(404).json({ error: "Problem not found." });
 
-  const info = db.prepare(`INSERT INTO submissions (contestant_id, problem_id, code, status) VALUES (?, ?, ?, 'Pending')`)
-    .run(contestantId, problemId, code);
+  const windowError = scoring.submissionWindowError();
+  if (windowError) return res.status(403).json({ error: windowError });
+
+  const limit = auth.checkRateLimit(contestantId);
+  if (!limit.ok) {
+    const seconds = Math.ceil(limit.retryAfterMs / 1000);
+    return res.status(429).json({ error: `Please wait ${seconds} more second(s) before submitting again.` });
+  }
+
+  // Store ISO timestamps so contest timing and freeze snapshots compare reliably.
+  const createdAt = new Date().toISOString();
+  const info = db.prepare(`INSERT INTO submissions (contestant_id, problem_id, code, status, created_at) VALUES (?, ?, ?, 'Pending', ?)`)
+    .run(contestantId, problemId, code, createdAt);
   const submissionId = Number(info.lastInsertRowid);
 
   io.emit("submission:new", { submissionId, contestantId, problemId });
 
-  // Judge async
-  judgeSubmission(submissionId).catch((err) => {
-    console.error("Judge error:", err);
-    db.prepare(`UPDATE submissions SET status=?, verdict_detail=?, judged_at=? WHERE id=?`)
-      .run("Runtime Error", "Judge internal error.", nowIso(), submissionId);
-    io.emit("submission:judged", { submissionId, status: "Runtime Error" });
-    broadcastScoreboard();
-  });
-
+  // Return immediately: judging happens on the worker queue.
+  queue.enqueue(submissionId);
   res.status(201).json({ id: submissionId, status: "Pending" });
 });
 
@@ -408,36 +272,67 @@ app.get("/api/submissions/recent", (req, res) => {
   res.json(rows);
 });
 
-app.get("/api/scoreboard", async (req, res) => {
-  const rows = db.prepare(`
-    SELECT c.id AS contestant_id, c.handle,
-      COUNT(sv.id) AS solved,
-      COALESCE(SUM(sv.is_first_blood), 0) AS first_bloods
-    FROM contestants c
-    LEFT JOIN solves sv ON sv.contestant_id = c.id
-    GROUP BY c.id, c.handle
-    ORDER BY solved DESC, first_bloods DESC, c.handle ASC
-  `).all();
-  const problems = db.prepare(`SELECT id, title FROM problems ORDER BY id ASC`).all();
-  res.json({ problems, scoreboard: rows });
+// Contestants get only the verdict and a safe, generic detail. Hidden test
+// case data (Expected/Got) stays in the database for administrators.
+app.get("/api/submissions/:id", (req, res) => {
+  const id = Number(req.params.id);
+  const row = db.prepare(`
+    SELECT id, status, problem_id, created_at, judged_at, is_first_blood, verdict_detail
+    FROM submissions WHERE id = ?
+  `).get(id);
+  if (!row) return res.status(404).json({ error: "Submission not found" });
+
+  const safeDetails = {
+    "Pending": "Queued for judging.",
+    "Judging": "Judging in progress.",
+    "Accepted": "All test cases passed.",
+    "Wrong Answer": "Output did not match the expected output.",
+    "Runtime Error": "The program exited abnormally.",
+    "Time Limit Exceeded": "Time limit exceeded.",
+    "Memory Limit Exceeded": "Memory limit exceeded.",
+  };
+  const detail = row.status === "Compilation Error"
+    ? (row.verdict_detail || "Compilation failed.").slice(0, 4000)
+    : (safeDetails[row.status] || "");
+
+  res.json({
+    id: row.id,
+    status: row.status,
+    detail,
+    problemId: row.problem_id,
+    createdAt: row.created_at,
+    judgedAt: row.judged_at,
+    isFirstBlood: !!row.is_first_blood,
+  });
+});
+
+app.get("/api/contest", (req, res) => {
+  res.json(scoring.getContestInfo());
+});
+
+app.get("/api/scoreboard", (req, res) => {
+  // Admins keep the live board while the public board is frozen.
+  res.json(scoring.getScoreboardPayload({ asAdmin: auth.isAdmin(req) }));
 });
 
 // Admin endpoints
 app.post("/api/admin/login", (req, res) => {
   const password = String(req.body?.password || "");
-  if (password !== ADMIN_PASSWORD) return res.status(401).json({ error: "Invalid password." });
-  res.json({ token: ADMIN_PASSWORD });
+  if (!auth.checkAdminPassword(password)) return res.status(401).json({ error: "Invalid password." });
+  // Never hand the password back — issue a short-lived session token instead.
+  res.json({ token: auth.issueAdminSession() });
 });
 
 app.post("/api/admin/problems", adminAuth, (req, res) => {
   const title = String(req.body?.title || "").trim();
   const statement = String(req.body?.statement || "").trim();
   const timeLimitMs = Number(req.body?.timeLimitMs || 2000);
+  const memoryLimitMb = Math.min(2048, Math.max(64, Number(req.body?.memoryLimitMb || DEFAULT_MEMORY_MB) || DEFAULT_MEMORY_MB));
   if (!title) return res.status(400).json({ error: "Title is required." });
-  const info = db.prepare(`INSERT INTO problems (title, statement, time_limit_ms) VALUES (?, ?, ?)`)
-    .run(title, statement, Number.isFinite(timeLimitMs) ? timeLimitMs : 2000);
+  const info = db.prepare(`INSERT INTO problems (title, statement, time_limit_ms, memory_limit_mb) VALUES (?, ?, ?, ?)`)
+    .run(title, statement, Number.isFinite(timeLimitMs) ? timeLimitMs : 2000, memoryLimitMb);
   const problem = db.prepare(`SELECT * FROM problems WHERE id = ?`).get(info.lastInsertRowid);
-  broadcastScoreboard();
+  scoring.broadcastScoreboard();
   res.status(201).json(problem);
 });
 
@@ -463,27 +358,74 @@ app.get("/api/admin/problems/:id/testcases", adminAuth, (req, res) => {
   res.json(rows);
 });
 
-// Socket.io
-io.on("connection", async (socket) => {
-  // send initial scoreboard
-  const rows = db.prepare(`
-    SELECT c.id AS contestant_id, c.handle,
-      COUNT(sv.id) AS solved,
-      COALESCE(SUM(sv.is_first_blood), 0) AS first_bloods
-    FROM contestants c
-    LEFT JOIN solves sv ON sv.contestant_id = c.id
-    GROUP BY c.id, c.handle
-    ORDER BY solved DESC, first_bloods DESC, c.handle ASC
-  `).all();
-  const problems = db.prepare(`SELECT id, title FROM problems ORDER BY id ASC`).all();
-  socket.emit("scoreboard:update", { problems, scoreboard: rows });
+// Full judge detail (including Expected/Got for Wrong Answer) — admin only.
+app.get("/api/admin/submissions/:id", adminAuth, (req, res) => {
+  const row = db.prepare(`SELECT * FROM submissions WHERE id = ?`).get(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: "Submission not found" });
+  res.json(row);
 });
 
+app.get("/api/admin/contest", adminAuth, (req, res) => {
+  res.json(scoring.getContestInfo());
+});
+
+app.post("/api/admin/contest", adminAuth, (req, res) => {
+  try {
+    res.json(scoring.updateContest({
+      startTime: req.body?.startTime,
+      endTime: req.body?.endTime,
+      freezeMinutes: req.body?.freezeMinutes,
+    }));
+  } catch (e) {
+    res.status(400).json({ error: String(e?.message || e) });
+  }
+});
+
+// Rejudge: clear the old solve/verdict, then put the job back on the queue.
+app.post("/api/admin/submissions/:id/rejudge", adminAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const sub = scoring.prepareRejudge(id);
+  if (!sub) return res.status(404).json({ error: "Submission not found" });
+  io.emit("submission:new", { submissionId: id, contestantId: sub.contestant_id, problemId: sub.problem_id });
+  queue.enqueue(id);
+  scoring.broadcastScoreboard();
+  res.json({ id, status: "Pending" });
+});
+
+// Socket.io
+io.on("connection", (socket) => {
+  function authenticate() {
+    const token = socket.handshake.auth?.token || socket.data.adminToken;
+    socket.data.isAdmin = auth.isAdmin({ headers: { authorization: `Bearer ${token || ""}` } });
+    socket.emit("scoreboard:update", scoring.getScoreboardPayload({ asAdmin: socket.data.isAdmin }));
+  }
+  // Admins can identify after logging in, so they keep the live board during a freeze.
+  socket.on("admin:auth", (payload = {}) => {
+    socket.data.adminToken = payload.token;
+    authenticate();
+  });
+  authenticate();
+});
+
+// Refuse to run with a missing/default admin password in production.
+auth.enforceProductionConfig();
+
+// Recovery: anything left Pending/Judging from a previous process is judged now.
+db.prepare(`UPDATE submissions SET status='Pending' WHERE status='Judging'`).run();
+const pendingRows = db.prepare(`SELECT id FROM submissions WHERE status='Pending' ORDER BY id ASC`).all();
+for (const row of pendingRows) queue.enqueue(row.id);
+if (pendingRows.length) {
+  console.log(`Re-enqueued ${pendingRows.length} unfinished submission(s) from the database.`);
+}
+
 server.listen(PORT, () => {
+  const actualPort = server.address()?.port ?? PORT;
   const proto = SSL_CERT_PATH && SSL_KEY_PATH ? "https" : "http";
-  console.log(`Contest platform running at ${proto}://localhost:${PORT}`);
+  console.log(`Contest platform running at ${proto}://localhost:${actualPort}`);
   if (SSL_CERT_PATH && SSL_KEY_PATH) {
     console.log("HTTPS enabled via SSL_CERT_PATH/SSL_KEY_PATH.");
   }
-  console.log(`Admin password: ${ADMIN_PASSWORD} (set ADMIN_PASSWORD env to change)`);
+  if (process.env.NODE_ENV !== "production") {
+    console.log(`Admin password: ${ADMIN_PASSWORD} (set ADMIN_PASSWORD env to change)`);
+  }
 });

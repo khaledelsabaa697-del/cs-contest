@@ -3,10 +3,18 @@ const state = {
   adminToken: null,
   problems: [],
   selectedProblemId: null,
+  ownSubmission: null,
+  feedItems: new Map(),
+  contest: null,
+  serverOffsetMs: 0,
 };
 
 const el = {
   connPill: document.getElementById("connPill"),
+  countdownPill: document.getElementById("countdownPill"),
+  freezeTag: document.getElementById("freezeTag"),
+  liveTag: document.getElementById("liveTag"),
+  scoreboardHeadRow: document.getElementById("scoreboardHeadRow"),
   handleInput: document.getElementById("handleInput"),
   btnRegister: document.getElementById("btnRegister"),
   meHint: document.getElementById("meHint"),
@@ -28,9 +36,15 @@ const el = {
   adminPass: document.getElementById("adminPass"),
   btnAdminLogin: document.getElementById("btnAdminLogin"),
   adminHint: document.getElementById("adminHint"),
+  ctStart: document.getElementById("ctStart"),
+  ctEnd: document.getElementById("ctEnd"),
+  ctFreeze: document.getElementById("ctFreeze"),
+  btnSaveContest: document.getElementById("btnSaveContest"),
+  contestHint: document.getElementById("contestHint"),
   pTitle: document.getElementById("pTitle"),
   pStatement: document.getElementById("pStatement"),
   pTl: document.getElementById("pTl"),
+  pMem: document.getElementById("pMem"),
   btnCreateProblem: document.getElementById("btnCreateProblem"),
   tcPid: document.getElementById("tcPid"),
   tcInput: document.getElementById("tcInput"),
@@ -41,8 +55,13 @@ const el = {
 };
 
 function api(path, opts = {}) {
-  const headers = opts.headers || {};
-  if (state.adminToken) headers["Authorization"] = `Bearer ${state.adminToken}`;
+  const headers = { ...(opts.headers || {}) };
+  // Admin endpoints use the in-memory admin session; contestant endpoints use
+  // the token kept in localStorage.
+  const token = opts.token !== undefined
+    ? opts.token
+    : ((path.startsWith("/api/admin/") || path === "/api/scoreboard") ? state.adminToken : null);
+  if (token) headers["Authorization"] = `Bearer ${token}`;
   return fetch(path, { ...opts, headers }).then(async (r) => {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || `Request failed: ${r.status}`);
@@ -80,8 +99,33 @@ function toastFirstBlood({ contestant, problem }) {
 function badgeClass(status) {
   const st = String(status || "").toLowerCase();
   if (st === "accepted") return "accepted";
-  if (st === "pending") return "pending";
+  if (st === "pending" || st === "judging") return "pending";
+  if (st === "compilation error") return "ce";
+  if (st === "time limit exceeded") return "tle";
+  if (st === "memory limit exceeded") return "mle";
   return "wa";
+}
+
+// Show the contestant's own verdict. Only status + safe detail come back from
+// /api/submissions/:id, so hidden test cases are never revealed.
+async function showOwnVerdict(id, hint) {
+  try {
+    const s = await api(`/api/submissions/${id}`);
+    const done = !["Pending", "Judging"].includes(s.status);
+    hint.innerHTML = `Submission #${id}: <span class="badge ${badgeClass(s.status)}">${escapeHtml(s.status)}</span>` +
+      (done && s.detail ? `<div class="pm-hint">${escapeHtml(s.detail)}</div>` : "");
+    if (!done) {
+      state.ownSubmission = { id, hint };
+      setTimeout(() => {
+        if (state.ownSubmission && state.ownSubmission.id === id) showOwnVerdict(id, hint);
+      }, 600);
+    } else if (state.ownSubmission && state.ownSubmission.id === id) {
+      state.ownSubmission = null;
+    }
+  } catch (e) {
+    hint.textContent = e.message || "Could not load verdict.";
+    hint.style.color = "#fb7185";
+  }
 }
 
 function renderProblemsGrid() {
@@ -119,23 +163,41 @@ function renderProblemsGrid() {
 function renderScoreboard(payload) {
   const rows = payload.scoreboard || [];
   const problems = payload.problems || [];
+  const details = payload.details || {};
   state.problems = problems;
   renderProblemsGrid();
 
+  el.scoreboardHeadRow.innerHTML =
+    `<th>#</th><th>Handle</th><th>Solved</th><th>Penalty</th><th>FB</th>` +
+    problems.map((p, i) => `<th title="${escapeHtml(p.title)}">P${i + 1}</th>`).join("");
+
   el.scoreboardBody.innerHTML =
     rows
-      .map(
-        (r, idx) => `
+      .map((r, idx) => {
+        const cells = problems
+          .map((p) => {
+            const s = details[r.contestant_id]?.problems?.[p.id];
+            if (!s) return `<td class="empty-cell">·</td>`;
+            const star = s.isFirstBlood ? " ★" : "";
+            return `<td class="solved-cell ${s.isFirstBlood ? "fb" : ""}">${s.solvedTime}m<span class="attempts">/${s.attempts}</span>${star}</td>`;
+          })
+          .join("");
+        return `
     <tr>
       <td class="rank">${idx + 1}</td>
       <td>${escapeHtml(r.handle)}</td>
       <td>${r.solved}</td>
+      <td class="penalty-cell">${r.penalty || 0}</td>
       <td class="fb-count">${r.first_bloods || 0}</td>
-    </tr>
-  `
-      )
+      ${cells}
+    </tr>`;
+      })
       .join("") ||
-    `<tr><td colspan="4" style="color: var(--muted);">No contestants yet.</td></tr>`;
+    `<tr><td colspan="${5 + problems.length}" style="color: var(--muted);">No contestants yet.</td></tr>`;
+
+  const frozen = !!payload.frozen;
+  el.freezeTag.hidden = !frozen;
+  el.liveTag.hidden = frozen;
 }
 
 function addFeedItem(item) {
@@ -155,6 +217,64 @@ function addFeedItem(item) {
   `;
   el.feed.prepend(div);
   while (el.feed.children.length > 60) el.feed.removeChild(el.feed.lastChild);
+  return div;
+}
+
+function formatDuration(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const pad = (n) => String(n).padStart(2, "0");
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return days
+    ? `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
+    : `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+
+function updateCountdown() {
+  const c = state.contest;
+  if (!c || !c.startTime || !c.endTime) {
+    el.countdownPill.textContent = "Contest: not scheduled";
+    return;
+  }
+  const now = Date.now() + state.serverOffsetMs;
+  const start = new Date(c.startTime).getTime();
+  const end = new Date(c.endTime).getTime();
+  if (now < start) el.countdownPill.textContent = `Starts in ${formatDuration(start - now)}`;
+  else if (now > end) el.countdownPill.textContent = "Contest ended";
+  else el.countdownPill.textContent = `Time left ${formatDuration(end - now)}`;
+}
+
+async function refreshContest() {
+  try {
+    const c = await api("/api/contest");
+    state.contest = c;
+    state.serverOffsetMs = new Date(c.serverNow).getTime() - Date.now();
+    updateCountdown();
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+function toLocalInput(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+async function loadContestSettings() {
+  try {
+    const c = await api("/api/admin/contest");
+    el.ctStart.value = toLocalInput(c.startTime);
+    el.ctEnd.value = toLocalInput(c.endTime);
+    el.ctFreeze.value = c.freezeMinutes || 0;
+    state.contest = c;
+    updateCountdown();
+  } catch (e) {
+    console.warn(e);
+  }
 }
 
 async function refreshProblems() {
@@ -171,7 +291,8 @@ async function refreshFeed() {
   try {
     const rows = await api("/api/submissions/recent?limit=30");
     el.feed.innerHTML = "";
-    rows.forEach(addFeedItem);
+    state.feedItems.clear();
+    rows.forEach((r) => state.feedItems.set(r.id, addFeedItem(r)));
   } catch (e) {
     console.warn(e);
   }
@@ -194,7 +315,7 @@ async function openProblemModal(pid) {
     const p = await api(`/api/problems/${pid}`);
     el.pmEyebrow.textContent = `Problem #${p.id}`;
     el.pmTitle.textContent = p.title || `Problem #${p.id}`;
-    el.pmMeta.textContent = `Time limit: ${p.time_limit_ms || 2000} ms`;
+    el.pmMeta.textContent = `Time limit: ${p.time_limit_ms || 2000} ms  •  Memory: ${p.memory_limit_mb || 256} MB`;
 
     const stmt = p.statement && String(p.statement).trim() ? p.statement : "No statement provided.";
     const samples = Array.isArray(p.samples) ? p.samples : [];
@@ -254,10 +375,12 @@ int main() {
         const res = await api("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ contestantId: state.me.id, problemId: pid, code }),
+          token: state.me.token,
+          body: JSON.stringify({ problemId: pid, code }),
         });
-        pmSubmitHint.textContent = `Submitted (#${res.id}). Judging…`;
+        pmSubmitHint.innerHTML = `Submitted (#${res.id}). <span class="badge pending">Judging…</span>`;
         pmSubmitHint.style.color = "#fbbf24";
+        showOwnVerdict(res.id, pmSubmitHint);
       } catch (e) {
         pmSubmitHint.textContent = e.message || "Submit failed.";
         pmSubmitHint.style.color = "#fb7185";
@@ -277,6 +400,7 @@ socket.on("connect", () => {
   el.connPill.textContent = "Connected";
   el.connPill.style.color = "#a7f3d0";
   el.connPill.style.borderColor = "rgba(52,211,153,0.45)";
+  if (state.adminToken) socket.emit("admin:auth", { token: state.adminToken });
 });
 
 socket.on("disconnect", () => {
@@ -290,13 +414,20 @@ socket.on("scoreboard:update", (payload) => {
 });
 
 socket.on("submission:new", (data) => {
-  addFeedItem({
+  const div = addFeedItem({
     contestant: "…",
     problem_id: data.problemId,
     problem: `P#${data.problemId}`,
     status: "Pending",
     created_at: new Date().toISOString(),
   });
+  state.feedItems.set(data.submissionId, div);
+});
+
+socket.on("submission:judging", (data) => {
+  const div = state.feedItems.get(data.submissionId);
+  const badge = div && div.querySelector(".badge");
+  if (badge) badge.outerHTML = `<span class="badge pending">Judging</span>`;
 });
 
 socket.on("submission:judged", (data) => {
@@ -309,6 +440,9 @@ socket.on("submission:judged", (data) => {
     created_at: new Date().toISOString(),
   });
   refreshFeed();
+  if (state.ownSubmission && data.submissionId === state.ownSubmission.id) {
+    showOwnVerdict(state.ownSubmission.id, state.ownSubmission.hint);
+  }
 });
 
 socket.on("contest:firstblood", (data) => {
@@ -325,7 +459,11 @@ el.btnRegister.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ handle }),
     });
-    state.me = me;
+    state.me = { id: me.id, handle: me.handle, token: me.token };
+    // Persist the raw token locally; the server keeps only its hash.
+    try {
+      localStorage.setItem("csContestMe", JSON.stringify(state.me));
+    } catch {}
     el.meHint.textContent = `Registered as ${me.handle} (#${me.id}).`;
     el.meHint.style.color = "#a7f3d0";
   } catch (e) {
@@ -348,6 +486,8 @@ el.btnAdminLogin.addEventListener("click", async () => {
       body: JSON.stringify({ password }),
     });
     state.adminToken = res.token;
+    socket.emit("admin:auth", { token: state.adminToken });
+    await loadContestSettings();
     el.adminHint.textContent = "Logged in (token in memory).";
     el.adminHint.style.color = "#a7f3d0";
   } catch (e) {
@@ -370,6 +510,7 @@ el.btnCreateProblem.addEventListener("click", async () => {
         title: el.pTitle.value,
         statement: el.pStatement.value,
         timeLimitMs: Number(el.pTl.value || 2000),
+        memoryLimitMb: Number(el.pMem.value || 256),
       }),
     });
     el.tcPid.value = String(p.id);
@@ -409,6 +550,44 @@ el.btnAddTc.addEventListener("click", async () => {
   }
 });
 
+el.btnSaveContest.addEventListener("click", async () => {
+  if (!state.adminToken) {
+    alert("Login as admin first.");
+    return;
+  }
+  const toIso = (v) => (v ? new Date(v).toISOString() : null);
+  try {
+    const c = await api("/api/admin/contest", {
+      method: "POST",
+      body: {
+        startTime: toIso(el.ctStart.value),
+        endTime: toIso(el.ctEnd.value),
+        freezeMinutes: Number(el.ctFreeze.value || 0),
+      },
+    });
+    state.contest = c;
+    el.contestHint.textContent = c.startTime
+      ? `${c.startTime} → ${c.endTime}${c.freezeMinutes ? ` (freeze ${c.freezeMinutes}m)` : ""}`
+      : "No window set — submissions are always accepted.";
+    updateCountdown();
+    alert("Contest settings saved.");
+  } catch (e) {
+    alert(e.message || "Save failed.");
+  }
+});
+
 // Init
+try {
+  const saved = JSON.parse(localStorage.getItem("csContestMe") || "null");
+  if (saved && saved.id && saved.token) {
+    state.me = saved;
+    el.handleInput.value = saved.handle || "";
+    el.meHint.textContent = `Registered as ${saved.handle} (#${saved.id}).`;
+    el.meHint.style.color = "#a7f3d0";
+  }
+} catch {}
 refreshProblems();
 refreshFeed();
+refreshContest();
+setInterval(updateCountdown, 1000);
+setInterval(refreshContest, 30000);

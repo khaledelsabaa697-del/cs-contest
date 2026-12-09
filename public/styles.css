@@ -316,6 +316,40 @@ pre,
   background: var(--emerald-dim);
 }
 
+.tag-frozen {
+  color: #fb923c;
+  border-color: rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.12);
+}
+
+.tag[hidden] {
+  display: none;
+}
+
+.solved-cell,
+.penalty-cell {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.solved-cell {
+  color: var(--emerald);
+}
+
+.solved-cell.fb {
+  color: #a7f3d0;
+}
+
+.solved-cell .attempts {
+  color: var(--rose);
+  margin-left: 4px;
+}
+
+.empty-cell {
+  color: #4b556b;
+}
+
 .dot {
   width: 6px;
   height: 6px;
@@ -570,6 +604,24 @@ pre,
   color: var(--rose);
   border-color: rgba(251, 113, 133, 0.4);
   background: rgba(251, 113, 133, 0.1);
+}
+
+.badge.ce {
+  color: #c4b5fd;
+  border-color: rgba(167, 139, 250, 0.45);
+  background: rgba(167, 139, 250, 0.12);
+}
+
+.badge.tle {
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.45);
+  background: var(--amber-dim);
+}
+
+.badge.mle {
+  color: #fb923c;
+  border-color: rgba(251, 146, 60, 0.45);
+  background: rgba(251, 146, 60, 0.12);
 }
 
 .badge.fb {
